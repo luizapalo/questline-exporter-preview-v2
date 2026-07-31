@@ -539,7 +539,10 @@ function applyTextStyle(el, data) {
 function buildTextEl(data, textContent, bounds, zIndex) {
   const ts = data.textStyle ?? data;
   const fill = ts.fill;
-  if (ts.stroke?.color) {
+  // SVG renders Figma gradients directly inside the glyph. The CSS
+  // background-clip fallback makes small gradient text with shadows appear
+  // muddy because the glyph itself remains transparent.
+  if (fill?.type === 'gradient' || ts.stroke?.color) {
     return buildSVGTextEl(ts, fill, textContent, bounds, zIndex);
   }
   const el = document.createElement('div');

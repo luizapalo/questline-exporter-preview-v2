@@ -275,7 +275,7 @@ function renderHeader() {
   // v2 header: single static image with bounds
   const src = resolveImg(json.header.imgUrl);
   if (!src) return;
-  append(imgEl(src, json.header.bounds, 1100));
+  append(imgEl(src, json.header.bounds, json.header.zIndex ?? 1100));
 }
 
 function renderRewards() {
@@ -284,7 +284,7 @@ function renderRewards() {
   const src = resolveImg(s === 'claimed' ? json.rewards.claimedImg : json.rewards.activeImg)
            ?? resolveImg(json.rewards.activeImg);
   const bounds = json.rewards.stateBounds?.[s] ?? json.rewards.stateBounds?.active;
-  if (src && bounds) append(imgEl(src, bounds, 1050));
+  if (src && bounds) append(imgEl(src, bounds, json.rewards.zIndex ?? 1050));
 }
 
 function renderQuestCard() {

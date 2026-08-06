@@ -134,6 +134,11 @@ function loadFontsFromJson() {
     if (ff) families.add(ff);
   });
   if (json.timer?.textStyle?.fontFamily) families.add(json.timer.textStyle.fontFamily);
+  Object.values(json.rewards?.templates ?? {}).forEach(template => {
+    Object.values(template.texts ?? {}).forEach(textStyle => {
+      if (textStyle.fontFamily) families.add(textStyle.fontFamily);
+    });
+  });
 
   families.forEach(family => {
     const id = `gfont-${family.replace(/\s+/g, '-')}`;
@@ -284,7 +289,197 @@ function renderRewards() {
   const src = resolveImg(s === 'claimed' ? json.rewards.claimedImg : json.rewards.activeImg)
            ?? resolveImg(json.rewards.activeImg);
   const bounds = json.rewards.stateBounds?.[s] ?? json.rewards.stateBounds?.active;
-  if (src && bounds) append(imgEl(src, bounds, json.rewards.zIndex ?? 1050));
+  if (!bounds) return;
+
+  const layer = document.createElement('div');
+  layer.style.cssText = `position:absolute;inset:0;z-index:${json.rewards.zIndex ?? 1050};pointer-events:none;`;
+  if (src) {
+    const background = imgEl(src, bounds);
+    if (background) layer.appendChild(background);
+  }
+
+  const templates = json.rewards.templates;
+  const availableCounts = Object.keys(json.rewards.slots ?? {})
+    .map(Number)
+    .filter(Number.isFinite);
+  const selectedCount = Number(json.rewards.selectedSlotCount)
+    || (availableCounts.length > 0 ? Math.max(...availableCounts) : 1);
+  const positions = json.rewards.slots?.[String(selectedCount)];
+  if (templates && positions) {
+    const templateKeys = Object.keys(templates);
+    const opacity = json.rewards.statePresentation?.[s]?.itemOpacity
+      ?? (s === 'claimed' ? 0.32 : 1);
+    positions.forEach((slot, index) => {
+      const requestedKey = String(slot.templateKey ?? '').trim().toLowerCase();
+      const rewardType = requestedKey
+        ? templateKeys.find(key => key.trim().toLowerCase() === requestedKey)
+        : templateKeys[index % Math.max(templateKeys.length, 1)];
+      const template = templates[rewardType];
+      if (!template) return;
+
+      const slotEl = document.createElement('div');
+      slotEl.className = 'el reward-template-el';
+      placeCenter(slotEl, {
+        x: slot.x,
+        y: slot.y,
+        width: slot.w,
+        height: slot.h,
+      });
+      slotEl.style.overflow = 'visible';
+      slotEl.style.opacity = opacity;
+      slotEl.appendChild(buildRewardTemplateSvg(template, rewardType, slot.texts ?? {}, index));
+      layer.appendChild(slotEl);
+
+      if (s === 'claimed') {
+        const indicatorSrc = resolveImg(json.rewards.statePresentation?.indicatorImg);
+        const indicatorSize = json.rewards.statePresentation?.indicatorSize;
+        if (indicatorSrc && indicatorSize) {
+          const scaleX = slot.w / Math.max(template.templateSize?.w ?? slot.w, 1);
+          const scaleY = slot.h / Math.max(template.templateSize?.h ?? slot.h, 1);
+          const indicatorScale = Math.min(scaleX, scaleY);
+          const indicatorBounds = {
+            x: slot.x - slot.w / 2 + (template.iconPosition?.x ?? 0) * scaleX,
+            y: slot.y - slot.h / 2 + (template.iconPosition?.y ?? 0) * scaleY,
+            width: indicatorSize.w * indicatorScale,
+            height: indicatorSize.h * indicatorScale,
+          };
+          const indicatorEl = imgEl(indicatorSrc, indicatorBounds, null, 'reward-claimed-indicator');
+          if (indicatorEl) {
+            indicatorEl.style.opacity = '1';
+            layer.appendChild(indicatorEl);
+          }
+        }
+      }
+    });
+  }
+
+  frame.appendChild(layer);
+}
+
+function rewardDefaultText(rewardType, textKey) {
+  return textKey === 'subtitle'
+    ? 'Reward details'
+    : rewardType.replace(/[-_]/g, ' ').toUpperCase();
+}
+
+function svgTextAnchor(value) {
+  if (value === 'LEFT') return 'start';
+  if (value === 'RIGHT') return 'end';
+  return 'middle';
+}
+
+function svgDominantBaseline(value) {
+  if (value === 'TOP') return 'hanging';
+  if (value === 'BOTTOM') return 'text-after-edge';
+  return 'central';
+}
+
+function appendSvgTextLines(textNode, value, x, lineHeight, verticalAlignment) {
+  const lines = String(value).split('\n');
+  if (lines.length === 1) {
+    textNode.textContent = lines[0];
+    return;
+  }
+  const firstOffset = verticalAlignment === 'BOTTOM'
+    ? -(lines.length - 1) * lineHeight
+    : verticalAlignment === 'CENTER'
+      ? -((lines.length - 1) * lineHeight) / 2
+      : 0;
+  lines.forEach((line, index) => {
+    const tspan = document.createElementNS('http://www.w3.org/2000/svg', 'tspan');
+    tspan.setAttribute('x', String(x));
+    tspan.setAttribute('dy', String(index === 0 ? firstOffset : lineHeight));
+    tspan.textContent = line;
+    textNode.appendChild(tspan);
+  });
+}
+
+function buildRewardTemplateSvg(template, rewardType, configuredTexts, index) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  const width = template.templateSize?.w ?? 1;
+  const height = template.templateSize?.h ?? 1;
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  svg.setAttribute('width', '100%');
+  svg.setAttribute('height', '100%');
+  svg.style.overflow = 'visible';
+
+  const defs = document.createElementNS(ns, 'defs');
+  let hasDefs = false;
+  Object.entries(template.texts ?? {}).forEach(([textKey, textStyle]) => {
+    if (textStyle.fill?.type !== 'gradient' || !textStyle.fill.gradient) return;
+    hasDefs = true;
+    const gradient = document.createElementNS(ns, 'linearGradient');
+    const gradientId = `reward-${index}-${textKey}-gradient`;
+    gradient.id = gradientId;
+    const angle = ((textStyle.fill.gradient.rotation ?? 0) * Math.PI) / 180;
+    gradient.setAttribute('x1', `${50 - Math.cos(angle) * 50}%`);
+    gradient.setAttribute('y1', `${50 - Math.sin(angle) * 50}%`);
+    gradient.setAttribute('x2', `${50 + Math.cos(angle) * 50}%`);
+    gradient.setAttribute('y2', `${50 + Math.sin(angle) * 50}%`);
+    (textStyle.fill.gradient.stops ?? []).forEach(stop => {
+      const stopEl = document.createElementNS(ns, 'stop');
+      stopEl.setAttribute('offset', `${stop.position * 100}%`);
+      stopEl.setAttribute('stop-color', colorToCSS(stop.color));
+      gradient.appendChild(stopEl);
+    });
+    defs.appendChild(gradient);
+  });
+  if (hasDefs) svg.appendChild(defs);
+
+  const icon = document.createElementNS(ns, 'image');
+  const iconSrc = resolveImg(template.icon);
+  const iconPosition = template.iconPosition ?? { x: 0, y: 0 };
+  const iconSize = template.iconSize ?? { w: 0, h: 0 };
+  icon.setAttribute('href', iconSrc ?? '');
+  icon.setAttribute('x', String(iconPosition.x - iconSize.w / 2));
+  icon.setAttribute('y', String(iconPosition.y - iconSize.h / 2));
+  icon.setAttribute('width', String(iconSize.w));
+  icon.setAttribute('height', String(iconSize.h));
+  icon.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+  svg.appendChild(icon);
+
+  Object.entries(template.texts ?? {}).forEach(([textKey, textStyle]) => {
+    const text = document.createElementNS(ns, 'text');
+    const x = textStyle.position?.x ?? 0;
+    const y = textStyle.position?.y ?? 0;
+    const fontSize = textStyle.fontSize ?? 14;
+    const fill = textStyle.fill;
+    const gradientId = `reward-${index}-${textKey}-gradient`;
+    text.setAttribute('x', String(x));
+    text.setAttribute('y', String(y));
+    text.setAttribute('text-anchor', svgTextAnchor(textStyle.textAlignHorizontal));
+    text.setAttribute('dominant-baseline', svgDominantBaseline(textStyle.textAlignVertical));
+    text.setAttribute('font-size', String(fontSize));
+    text.setAttribute('font-weight', String(textStyle.fontWeight ?? 400));
+    text.setAttribute('font-family', textStyle.fontFamily ?? 'sans-serif');
+    if (textStyle.letterSpacingPx != null) {
+      text.setAttribute('letter-spacing', String(textStyle.letterSpacingPx));
+    }
+    text.setAttribute(
+      'fill',
+      fill?.type === 'gradient' ? `url(#${gradientId})` : colorToCSS(fill?.color) || '#fff',
+    );
+    if (textStyle.stroke?.color) {
+      text.setAttribute('stroke', textStyle.stroke.color);
+      text.setAttribute('stroke-width', String(textStyle.stroke.width ?? 1));
+      text.style.paintOrder = 'stroke fill';
+    }
+    const value = transformTextCase(
+      configuredTexts[textKey] ?? textStyle.content ?? rewardDefaultText(rewardType, textKey),
+      textStyle.textCase,
+    );
+    appendSvgTextLines(
+      text,
+      value,
+      x,
+      textStyle.lineHeightPx ?? fontSize * 1.1,
+      textStyle.textAlignVertical,
+    );
+    svg.appendChild(text);
+  });
+
+  return svg;
 }
 
 function renderQuestCard() {

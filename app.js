@@ -15,6 +15,7 @@ const previewState = {
   questState: 'active',
   headerState: 'active',
   rewardsState: 'active',
+  rewardSlotCount: null,
   questCardState: 'quest',
   buttonType: 'primary',
   buttonState: 'default',
@@ -116,6 +117,23 @@ function showControls() {
   }
   buttonTypeGroup.querySelectorAll('.chip').forEach(chip => {
     chip.classList.toggle('active', chip.dataset.value === previewState.buttonType);
+  });
+
+  // Show only slot layouts captured in the ZIP and default to the Items value
+  // selected in Figma.
+  const rewardSlotGroup = document.querySelector('[data-group="rewardSlotCount"]');
+  const availableRewardSlotCounts = Object.keys(json.rewards?.slots ?? {})
+    .filter(count => Array.isArray(json.rewards.slots[count]) && json.rewards.slots[count].length > 0)
+    .sort((a, b) => Number(a) - Number(b));
+  document.getElementById('grpRewardSlots').hidden = availableRewardSlotCounts.length === 0;
+  const figmaSelectedCount = String(json.rewards?.selectedSlotCount ?? '');
+  previewState.rewardSlotCount = availableRewardSlotCounts.includes(figmaSelectedCount)
+    ? figmaSelectedCount
+    : availableRewardSlotCounts[availableRewardSlotCounts.length - 1] ?? null;
+  rewardSlotGroup.querySelectorAll('.chip').forEach(chip => {
+    const available = availableRewardSlotCounts.includes(chip.dataset.value);
+    chip.hidden = !available;
+    chip.classList.toggle('active', available && chip.dataset.value === previewState.rewardSlotCount);
   });
 
   // Dynamically load any Google Fonts referenced in the JSON
@@ -302,7 +320,9 @@ function renderRewards() {
   const availableCounts = Object.keys(json.rewards.slots ?? {})
     .map(Number)
     .filter(Number.isFinite);
-  const selectedCount = Number(json.rewards.selectedSlotCount)
+  const previewCount = Number(previewState.rewardSlotCount);
+  const selectedCount = (availableCounts.includes(previewCount) ? previewCount : 0)
+    || Number(json.rewards.selectedSlotCount)
     || (availableCounts.length > 0 ? Math.max(...availableCounts) : 1);
   const positions = json.rewards.slots?.[String(selectedCount)];
   if (templates && positions) {

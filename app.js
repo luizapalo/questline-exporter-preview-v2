@@ -1,8 +1,8 @@
 /**
- * Collectables Preview v2
+ * Questline Preview v2
  *
- * Renders a ZIP exported by the Collectables plugin (v2 format).
- * Supports: background, header, rewards, quest card, collectables,
+ * Renders a ZIP exported by the Questline plugin (v2 format).
+ * Supports: background, header, rewards, quest card, quests,
  *           button-primary/claim/close, quest title/description,
  *           progress bar bg/fill/text, timer.
  */
@@ -50,7 +50,7 @@ async function loadZip(file) {
   try {
     zip = await JSZip.loadAsync(file);
   } catch {
-    alert('Could not read ZIP file. Make sure it was exported by the Collectables plugin.');
+    alert('Could not read ZIP file. Make sure it was exported by the Questline plugin.');
     return;
   }
 
@@ -171,11 +171,15 @@ function loadFontsFromJson() {
 }
 
 function showMeta() {
-  const id  = json.collectablesId ?? json.questlineId ?? '—';
+  const id  = json.questlineId ?? json.collectablesId ?? '—';
   const fmt = json.metadata?.exportFormat ?? '?';
   const ver = json.metadata?.version ?? '?';
-  const n   = json.metadata?.totalCollectables ?? json.collectables?.length ?? 0;
-  metaDisplay.textContent = `${id} · ${n} collectables · ${fmt.toUpperCase()} · v${ver}`;
+  const n   = json.metadata?.totalQuests
+    ?? json.metadata?.totalCollectables
+    ?? json.quests?.length
+    ?? json.collectables?.length
+    ?? 0;
+  metaDisplay.textContent = `${id} · ${n} quests · ${fmt.toUpperCase()} · v${ver}`;
 }
 
 // ── Rendering ─────────────────────────────────────────────────────────────────
@@ -204,7 +208,7 @@ function render() {
   renderBackground();
   renderRewards();
   renderQuestCard();
-  renderCollectables();
+  renderQuests();
   renderHeader();
 
   // Quest-card-specific elements — only visible when the card shows the active quest state.
@@ -295,10 +299,21 @@ function renderBackground() {
 
 function renderHeader() {
   if (!json.header) return;
-  // v2 header: single static image with bounds
-  const src = resolveImg(json.header.imgUrl);
+  const state = previewState.headerState;
+  const stateImage = {
+    active: json.header.activeImg,
+    success: json.header.successImg,
+    fail: json.header.failImg,
+  }[state];
+  const src = resolveImg(stateImage)
+    ?? resolveImg(json.header.activeImg)
+    ?? resolveImg(json.header.imgUrl);
   if (!src) return;
-  append(imgEl(src, json.header.bounds, json.header.zIndex ?? 1100));
+  const bounds = json.header.stateBounds?.[state]
+    ?? json.header.stateBounds?.active
+    ?? json.header.bounds;
+  if (!bounds) return;
+  append(imgEl(src, bounds, json.header.zIndex ?? 1100));
 }
 
 function renderRewards() {
@@ -516,8 +531,8 @@ function renderQuestCard() {
   if (src && bounds) append(imgEl(src, bounds, 1020));
 }
 
-function renderCollectables() {
-  const list = json.collectables ?? json.quests ?? [];
+function renderQuests() {
+  const list = json.quests ?? json.collectables ?? [];
   const s    = previewState.questState;           // 'locked'|'active'|'unclaimed'|'completed'
   list.forEach((q, i) => {
     const srcMap = {
@@ -534,7 +549,69 @@ function renderCollectables() {
 
 function renderButton(block, label, zIndex) {
   if (!block) return;
-  const s    = previewState.buttonState;          // 'default'|'disabled'|'hover'|'active'
+  const s = previewState.buttonState; // 'default'|'disabled'|'hover'|'active'
+
+  // Current contract: draw the CTA from JSON frame/text styles.
+  const style = block.stateStyles?.[s] ?? block.stateStyles?.default;
+  if (style && block.position && style.frame?.dimensions) {
+    const frameStyle = style.frame;
+    const textStyle = style.text ?? {};
+    const el = document.createElement('div');
+    el.className = `el btn-${label}`;
+    placeCenter(el, {
+      x: block.position.x,
+      y: block.position.y,
+      width: frameStyle.dimensions.width,
+      height: frameStyle.dimensions.height,
+    }, zIndex);
+    el.style.boxSizing = 'border-box';
+    el.style.display = 'flex';
+    el.style.overflow = 'hidden';
+    el.style.borderRadius = `${frameStyle.borderRadius ?? 0}px`;
+    applyFill(el, frameStyle.backgroundFill);
+    if (frameStyle.stroke?.color) {
+      el.style.border = `${frameStyle.stroke.width ?? 1}px solid ${frameStyle.stroke.color}`;
+    }
+    if (frameStyle.dropShadows?.length) {
+      el.style.boxShadow = frameStyle.dropShadows
+        .map(shadow =>
+          `${shadow.x ?? 0}px ${shadow.y ?? 0}px ${shadow.blur ?? 0}px ${shadow.spread ?? 0}px ${shadow.color}`
+        )
+        .join(', ');
+    }
+    const horizontal = frameStyle.isAutolayout
+      ? frameStyle.primaryAxisAlignItems
+      : textStyle.textAlignHorizontal;
+    const vertical = frameStyle.isAutolayout
+      ? frameStyle.counterAxisAlignItems
+      : textStyle.textAlignVertical;
+    el.style.flexDirection = frameStyle.layoutMode === 'VERTICAL' ? 'column' : 'row';
+    el.style.justifyContent = {
+      MIN: 'flex-start',
+      CENTER: 'center',
+      MAX: 'flex-end',
+      SPACE_BETWEEN: 'space-between',
+    }[horizontal] ?? 'center';
+    el.style.alignItems = { MIN: 'flex-start', CENTER: 'center', MAX: 'flex-end', BASELINE: 'baseline' }[vertical] ?? 'center';
+    if (frameStyle.isAutolayout) {
+      el.style.padding = `${frameStyle.padding?.vertical ?? 0}px ${frameStyle.padding?.horizontal ?? 0}px`;
+    }
+    el.style.fontFamily = textStyle.fontFamily ? `"${textStyle.fontFamily}", sans-serif` : 'sans-serif';
+    el.style.fontSize = `${textStyle.fontSize ?? 16}px`;
+    el.style.fontWeight = `${textStyle.fontWeight ?? 500}`;
+    el.style.letterSpacing = `${textStyle.letterSpacingPx ?? 0}px`;
+    el.style.lineHeight = `${textStyle.lineHeightPx ?? (textStyle.fontSize ?? 16) * 1.2}px`;
+    el.style.color = textStyle.color ?? '#ffffff';
+    el.textContent = {
+      'button-primary': 'Primary',
+      'button-claim': 'Claim',
+      'button-close': 'Close',
+    }[label] ?? 'Button';
+    frame.appendChild(el);
+    return;
+  }
+
+  // Legacy compatibility: older pilot ZIPs stored per-state CTA images.
   const imgKey = { default: 'defaultImg', disabled: 'disabledImg', hover: 'hoverImg', active: 'activeImg' }[s];
   const src    = resolveImg(block[imgKey]) ?? resolveImg(block.defaultImg);
   const bounds = block.stateBounds?.[s] ?? block.stateBounds?.default;

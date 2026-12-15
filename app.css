@@ -198,6 +198,81 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
   height: 100%;
   object-fit: fill;
 }
+
+/* ── Universal quest visual motion (positions.json format 2.4) ── */
+.quest-motion-target {
+  overflow: visible;
+  pointer-events: none;
+}
+.quest-motion-target--locked {
+  cursor: pointer;
+  pointer-events: auto;
+}
+.quest-visual {
+  transform-origin: center;
+  user-select: none;
+  pointer-events: none;
+  will-change: transform;
+}
+.quest-visual--pulse {
+  animation: quest-pulse var(--quest-motion-duration, 1400ms)
+    var(--quest-motion-easing, ease-in-out) infinite;
+}
+.quest-visual--swing {
+  animation: quest-swing var(--quest-motion-duration, 420ms)
+    var(--quest-motion-easing, ease-out) 1;
+}
+.quest-visual--shimmer {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  filter: brightness(1.75);
+  mask-image: linear-gradient(90deg, transparent 30%, #000 50%, transparent 70%);
+  mask-size: 45% 100%;
+  mask-repeat: no-repeat;
+  animation: quest-shimmer
+    calc(var(--quest-motion-duration, 900ms) + var(--quest-motion-delay, 1800ms))
+    var(--quest-motion-easing, ease-in-out) infinite;
+  will-change: opacity, mask-position;
+}
+
+@keyframes quest-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(var(--quest-pulse-scale, 1.04)); }
+}
+
+@keyframes quest-swing {
+  0%, 100% { transform: rotate(0deg); }
+  22% { transform: rotate(var(--quest-swing-degrees, 5deg)); }
+  48% { transform: rotate(var(--quest-swing-degrees-negative, -4deg)); }
+  72% { transform: rotate(var(--quest-swing-degrees-rebound, 2deg)); }
+}
+
+@keyframes quest-shimmer {
+  0% {
+    opacity: 0;
+    mask-position: -50% 0;
+  }
+  3% { opacity: 0.9; }
+  30% { opacity: 0.9; }
+  33.333% {
+    opacity: 0;
+    mask-position: 150% 0;
+  }
+  100% {
+    opacity: 0;
+    mask-position: 150% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .quest-visual--pulse,
+  .quest-visual--swing,
+  .quest-visual--shimmer {
+    animation: none;
+  }
+}
+
 /* Text placeholder */
 .el.text-el {
   display: flex;

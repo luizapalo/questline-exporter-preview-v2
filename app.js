@@ -25,6 +25,24 @@ const previewState = {
 let json = null;       // parsed positions.json
 let imgUrls = {};      // filename → object URL
 
+const DEFAULT_QUEST_MOTION = {
+  active: {
+    durationMs: 1400,
+    scale: 1.04,
+    easing: 'ease-in-out',
+  },
+  lockedInteraction: {
+    durationMs: 420,
+    rotationDegrees: 5,
+    easing: 'ease-out',
+  },
+  unclaimed: {
+    durationMs: 900,
+    repeatDelayMs: 1800,
+    easing: 'ease-in-out',
+  },
+};
+
 // ── DOM refs ─────────────────────────────────────────────────────────────────
 
 const zipInput   = document.getElementById('zipInput');
@@ -119,21 +137,36 @@ function showControls() {
     chip.classList.toggle('active', chip.dataset.value === previewState.buttonType);
   });
 
-  // Show only slot layouts captured in the ZIP and default to the Items value
-  // selected in Figma.
+  // v2.3 exposes a responsive count range. Older v2.2 ZIPs expose one chip per
+  // captured slot layout.
   const rewardSlotGroup = document.querySelector('[data-group="rewardSlotCount"]');
-  const availableRewardSlotCounts = Object.keys(json.rewards?.slots ?? {})
-    .filter(count => Array.isArray(json.rewards.slots[count]) && json.rewards.slots[count].length > 0)
-    .sort((a, b) => Number(a) - Number(b));
+  const slotsContainer = json.rewards?.slotsContainer;
+  let availableRewardSlotCounts;
+  if (slotsContainer) {
+    const minItems = Math.max(1, Math.floor(Number(slotsContainer.minItems) || 1));
+    const maxItems = Math.max(minItems, Math.floor(Number(slotsContainer.maxItems) || minItems));
+    availableRewardSlotCounts = Array.from(
+      { length: maxItems - minItems + 1 },
+      (_, index) => String(minItems + index),
+    );
+  } else {
+    availableRewardSlotCounts = Object.keys(json.rewards?.slots ?? {})
+      .filter(count => Array.isArray(json.rewards.slots[count]) && json.rewards.slots[count].length > 0)
+      .sort((a, b) => Number(a) - Number(b));
+  }
   document.getElementById('grpRewardSlots').hidden = availableRewardSlotCounts.length === 0;
   const figmaSelectedCount = String(json.rewards?.selectedSlotCount ?? '');
   previewState.rewardSlotCount = availableRewardSlotCounts.includes(figmaSelectedCount)
     ? figmaSelectedCount
     : availableRewardSlotCounts[availableRewardSlotCounts.length - 1] ?? null;
-  rewardSlotGroup.querySelectorAll('.chip').forEach(chip => {
-    const available = availableRewardSlotCounts.includes(chip.dataset.value);
-    chip.hidden = !available;
-    chip.classList.toggle('active', available && chip.dataset.value === previewState.rewardSlotCount);
+  rewardSlotGroup.innerHTML = '';
+  availableRewardSlotCounts.forEach(count => {
+    const chip = document.createElement('button');
+    chip.className = 'chip';
+    chip.dataset.value = count;
+    chip.textContent = count;
+    chip.classList.toggle('active', count === previewState.rewardSlotCount);
+    rewardSlotGroup.appendChild(chip);
   });
 
   // Dynamically load any Google Fonts referenced in the JSON
@@ -332,6 +365,13 @@ function renderRewards() {
   }
 
   const templates = json.rewards.templates;
+  if (json.rewards.slotsContainer && templates) {
+    renderResponsiveRewardItems(layer, json.rewards.slotsContainer, templates, s);
+    frame.appendChild(layer);
+    return;
+  }
+
+  // Legacy v2.2 compatibility: render the captured fixed slot positions.
   const availableCounts = Object.keys(json.rewards.slots ?? {})
     .map(Number)
     .filter(Number.isFinite);
@@ -389,6 +429,200 @@ function renderRewards() {
   }
 
   frame.appendChild(layer);
+}
+
+function flexAlignment(value, fallback = 'flex-start') {
+  return {
+    MIN: 'flex-start',
+    CENTER: 'center',
+    MAX: 'flex-end',
+    BASELINE: 'baseline',
+    SPACE_BETWEEN: 'space-between',
+  }[value] ?? fallback;
+}
+
+function renderResponsiveRewardItems(layer, container, templates, state) {
+  const templateKeys = Object.keys(templates);
+  if (templateKeys.length === 0) return;
+
+  const minItems = Math.max(1, Math.floor(Number(container.minItems) || 1));
+  const maxItems = Math.max(minItems, Math.floor(Number(container.maxItems) || minItems));
+  const requestedCount = Number(previewState.rewardSlotCount)
+    || Number(json.rewards.selectedSlotCount)
+    || maxItems;
+  const count = Math.max(minItems, Math.min(maxItems, requestedCount));
+  const bounds = container.bounds;
+  if (!bounds) return;
+
+  const padding = container.padding ?? {};
+  const preferredGap = Math.max(0, Number(container.preferredGap) || 0);
+  const itemOpacity = json.rewards.statePresentation?.[state]?.itemOpacity
+    ?? (state === 'claimed' ? 0.32 : 1);
+  const row = document.createElement('div');
+  row.className = 'reward-slots-responsive';
+  row.style.position = 'absolute';
+  row.style.left = `${bounds.x - bounds.w / 2}px`;
+  row.style.top = `${bounds.y - bounds.h / 2}px`;
+  row.style.width = `${bounds.w}px`;
+  row.style.height = `${bounds.h}px`;
+  row.style.boxSizing = 'border-box';
+  row.style.display = 'flex';
+  row.style.flexDirection = 'row';
+  row.style.alignItems = flexAlignment(container.counterAxisAlignItems);
+  row.style.justifyContent = flexAlignment(container.primaryAxisAlignItems, 'center');
+  row.style.gap = `${preferredGap}px`;
+  row.style.padding = `${padding.top ?? 0}px ${padding.right ?? 0}px ${padding.bottom ?? 0}px ${padding.left ?? 0}px`;
+  row.style.overflow = 'visible';
+
+  for (let index = 0; index < count; index += 1) {
+    const rewardType = templateKeys[index % templateKeys.length];
+    row.appendChild(buildResponsiveRewardItem(
+      templates[rewardType],
+      rewardType,
+      state,
+      itemOpacity,
+    ));
+  }
+  layer.appendChild(row);
+
+  const fitGap = () => {
+    if (!row.isConnected) return;
+    const items = Array.from(row.querySelectorAll('[data-reward-item]'));
+    if (items.length <= 1) {
+      row.style.gap = '0px';
+      return;
+    }
+    const styles = window.getComputedStyle(row);
+    const availableWidth = row.clientWidth
+      - (Number.parseFloat(styles.paddingLeft) || 0)
+      - (Number.parseFloat(styles.paddingRight) || 0);
+    const itemsWidth = items.reduce(
+      (total, item) => total + item.getBoundingClientRect().width,
+      0,
+    );
+    const fittingGap = Math.max(0, (availableWidth - itemsWidth) / (items.length - 1));
+    row.style.gap = `${Math.min(preferredGap, fittingGap)}px`;
+  };
+  requestAnimationFrame(fitGap);
+  void document.fonts?.ready.then(fitGap);
+}
+
+function buildResponsiveRewardItem(template, rewardType, state, itemOpacity) {
+  const layout = template.layout ?? {};
+  const item = document.createElement('div');
+  item.dataset.rewardItem = '';
+  item.style.position = 'relative';
+  item.style.display = 'inline-flex';
+  item.style.flex = '0 0 auto';
+  item.style.flexDirection = layout.layoutMode === 'HORIZONTAL' ? 'row' : 'column';
+  item.style.justifyContent = flexAlignment(layout.primaryAxisAlignItems);
+  item.style.alignItems = flexAlignment(layout.counterAxisAlignItems, 'center');
+  item.style.gap = `${Math.max(0, Number(layout.itemSpacing) || 0)}px`;
+  item.style.width = 'max-content';
+  item.style.height = 'max-content';
+
+  const iconSize = template.iconSize ?? { w: 0, h: 0 };
+  const iconWrap = document.createElement('div');
+  iconWrap.style.position = 'relative';
+  iconWrap.style.flex = '0 0 auto';
+  iconWrap.style.width = `${iconSize.w}px`;
+  iconWrap.style.height = `${iconSize.h}px`;
+
+  const icon = document.createElement('img');
+  icon.src = resolveImg(template.icon) ?? '';
+  icon.alt = '';
+  icon.style.display = 'block';
+  icon.style.width = '100%';
+  icon.style.height = '100%';
+  icon.style.objectFit = 'contain';
+  icon.style.opacity = String(itemOpacity);
+  iconWrap.appendChild(icon);
+
+  if (state === 'claimed') {
+    const indicatorSrc = resolveImg(json.rewards.statePresentation?.indicatorImg);
+    const indicatorSize = json.rewards.statePresentation?.indicatorSize;
+    if (indicatorSrc && indicatorSize) {
+      const indicator = document.createElement('img');
+      indicator.className = 'reward-claimed-indicator';
+      indicator.src = indicatorSrc;
+      indicator.alt = '';
+      indicator.style.position = 'absolute';
+      indicator.style.left = '50%';
+      indicator.style.top = '50%';
+      indicator.style.width = `${indicatorSize.w}px`;
+      indicator.style.height = `${indicatorSize.h}px`;
+      indicator.style.transform = 'translate(-50%, -50%)';
+      indicator.style.objectFit = 'contain';
+      indicator.style.opacity = '1';
+      iconWrap.appendChild(indicator);
+    }
+  }
+  item.appendChild(iconWrap);
+
+  const textWrap = document.createElement('div');
+  textWrap.style.display = 'inline-flex';
+  textWrap.style.flex = '0 0 auto';
+  textWrap.style.flexDirection = 'column';
+  textWrap.style.alignItems = 'center';
+  textWrap.style.width = 'max-content';
+  textWrap.style.height = 'max-content';
+  textWrap.style.opacity = String(itemOpacity);
+  Object.entries(template.texts ?? {})
+    .sort(([, a], [, b]) => (a.position?.y ?? 0) - (b.position?.y ?? 0))
+    .forEach(([textKey, textStyle]) => {
+      textWrap.appendChild(buildResponsiveRewardText(
+        textStyle,
+        rewardDefaultText(rewardType, textKey),
+      ));
+    });
+  item.appendChild(textWrap);
+  return item;
+}
+
+function buildResponsiveRewardText(textStyle, fallbackText) {
+  const text = document.createElement('span');
+  const fill = textStyle.fill;
+  text.style.display = 'block';
+  text.style.width = 'max-content';
+  text.style.maxWidth = 'none';
+  text.style.whiteSpace = 'pre-line';
+  text.style.textAlign = {
+    LEFT: 'left',
+    RIGHT: 'right',
+    CENTER: 'center',
+  }[textStyle.textAlignHorizontal] ?? 'center';
+  text.style.fontFamily = textStyle.fontFamily
+    ? `"${textStyle.fontFamily}", sans-serif`
+    : 'sans-serif';
+  text.style.fontSize = `${textStyle.fontSize ?? 14}px`;
+  text.style.fontWeight = String(textStyle.fontWeight ?? 400);
+  text.style.lineHeight = `${textStyle.lineHeightPx ?? (textStyle.fontSize ?? 14) * 1.2}px`;
+  text.style.letterSpacing = `${textStyle.letterSpacingPx ?? 0}px`;
+  if (fill?.type === 'gradient' && fill.gradient?.stops?.length) {
+    const stops = fill.gradient.stops
+      .map(stop => `${colorToCSS(stop.color)} ${stop.position * 100}%`)
+      .join(', ');
+    text.style.backgroundImage = `linear-gradient(${fill.gradient.rotation ?? 180}deg, ${stops})`;
+    text.style.backgroundClip = 'text';
+    text.style.webkitBackgroundClip = 'text';
+    text.style.color = 'transparent';
+    text.style.webkitTextFillColor = 'transparent';
+  } else {
+    text.style.color = fill?.color ? colorToCSS(fill.color) : '#fff';
+  }
+  if (textStyle.stroke?.color) {
+    text.style.webkitTextStroke = `${textStyle.stroke.width ?? 1}px ${textStyle.stroke.color}`;
+    text.style.paintOrder = 'stroke fill';
+  }
+  if (textStyle.dropShadow) {
+    const shadow = textStyle.dropShadow;
+    text.style.textShadow = `${shadow.x ?? 0}px ${shadow.y ?? 0}px ${shadow.blur ?? 0}px ${shadow.color}`;
+  }
+  text.textContent = transformTextCase(
+    textStyle.content ?? fallbackText,
+    textStyle.textCase,
+  );
+  return text;
 }
 
 function rewardDefaultText(rewardType, textKey) {
@@ -543,8 +777,60 @@ function renderQuests() {
     };
     const src    = resolveImg(srcMap[s]) ?? resolveImg(q.activeImg);
     const bounds = q.stateBounds?.[s] ?? q.stateBounds?.active;
-    if (src && bounds) append(imgEl(src, bounds, 1000 + i));
+    if (!src || !bounds) return;
+
+    const quest = imgEl(src, bounds, 1000 + i, 'quest-motion-target');
+    if (!quest) return;
+
+    const visual = quest.querySelector('img');
+    visual.className = 'quest-visual';
+    const isCurrent = i === 0;
+
+    if (s === 'active' && isCurrent) {
+      applyQuestMotion(visual, 'active');
+      visual.classList.add('quest-visual--pulse');
+    } else if (s === 'unclaimed' && isCurrent) {
+      applyQuestMotion(visual, 'unclaimed');
+      visual.classList.add('quest-visual--shimmer-base');
+      const shimmer = visual.cloneNode();
+      shimmer.className = 'quest-visual quest-visual--shimmer';
+      quest.appendChild(shimmer);
+    } else if (s === 'locked') {
+      applyQuestMotion(visual, 'lockedInteraction');
+      quest.classList.add('quest-motion-target--locked');
+      quest.addEventListener('click', () => replayLockedQuestMotion(visual));
+    }
+
+    frame.appendChild(quest);
   });
+}
+
+function getQuestMotion(name) {
+  return json.motion?.questVisuals?.[name] ?? DEFAULT_QUEST_MOTION[name];
+}
+
+function applyQuestMotion(visual, name) {
+  const motion = getQuestMotion(name);
+  if (!motion) return;
+  visual.style.setProperty('--quest-motion-duration', `${motion.durationMs}ms`);
+  visual.style.setProperty('--quest-motion-easing', motion.easing);
+  if (motion.scale != null) {
+    visual.style.setProperty('--quest-pulse-scale', motion.scale);
+  }
+  if (motion.rotationDegrees != null) {
+    visual.style.setProperty('--quest-swing-degrees', `${motion.rotationDegrees}deg`);
+    visual.style.setProperty('--quest-swing-degrees-negative', `${motion.rotationDegrees * -0.8}deg`);
+    visual.style.setProperty('--quest-swing-degrees-rebound', `${motion.rotationDegrees * 0.4}deg`);
+  }
+  if (motion.repeatDelayMs != null) {
+    visual.style.setProperty('--quest-motion-delay', `${motion.repeatDelayMs}ms`);
+  }
+}
+
+function replayLockedQuestMotion(visual) {
+  visual.classList.remove('quest-visual--swing');
+  void visual.offsetWidth;
+  visual.classList.add('quest-visual--swing');
 }
 
 function renderButton(block, label, zIndex) {
